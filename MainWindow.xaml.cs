@@ -45,6 +45,9 @@ public partial class MainWindow : Window
     private int _totalCategoryClips = 0;
 
     private bool _isInitialized = false;
+    private bool _isListLoaded = false;
+    private bool _isListDirty = false;
+    private int _captureVersion = 0;
     private bool _suppressPreviewModeEvent = false;
     private bool _suppressThemeEvent = false;
     private bool _suppressLanguageEvent = false;
@@ -768,7 +771,7 @@ public partial class MainWindow : Window
             Topmost = false;
         }), DispatcherPriority.ApplicationIdle);
 
-        if (_clips.Count == 0)
+        if (!_isListLoaded || _isListDirty)
         {
             await RefreshListAsync();
         }
@@ -824,7 +827,17 @@ public partial class MainWindow : Window
 
         Dispatcher.Invoke(() =>
         {
+            _captureVersion++;
             UpdateTrayCacheWithItem(item);
+
+            // When hidden or before the initial database load completes, avoid mutating _clips.
+            // Mark the list dirty so ShowAndActivate performs one clean full refresh on next open.
+            if (!IsVisible || !_isListLoaded)
+            {
+                item.ClearDataAndCache();
+                _isListDirty = true;
+                return;
+            }
 
             bool hasSearch = !string.IsNullOrWhiteSpace(TxtSearch.Text);
             if (MatchesFilter(item) && !hasSearch)
@@ -838,22 +851,28 @@ public partial class MainWindow : Window
                 {
                     _clips.Remove(existing);
                 }
-
-                if (!IsVisible)
+                else
                 {
-                    item.ClearDataAndCache();
+                    _totalCategoryClips++;
                 }
 
                 _clips.Insert(0, item);
+                while (_clips.Count > _currentDisplayLimit)
+                {
+                    int lastIndex = _clips.Count - 1;
+                    _clips[lastIndex].ClearDataAndCache();
+                    _clips.RemoveAt(lastIndex);
+                }
+
                 EmptyPlaceholder.Visibility = Visibility.Collapsed;
                 if (ClipList.SelectedIndex == -1)
                 {
                     ClipList.SelectedIndex = 0;
                 }
             }
-            else if (!IsVisible)
+            else if (hasSearch)
             {
-                item.ClearDataAndCache();
+                _isListDirty = true;
             }
 
             UpdateSelectionUi();
@@ -876,6 +895,7 @@ public partial class MainWindow : Window
         var cts = new CancellationTokenSource();
         _refreshCts = cts;
         var token = cts.Token;
+        int captureVersionAtStart = _captureVersion;
 
         try
         {
@@ -898,6 +918,9 @@ public partial class MainWindow : Window
             {
                 _clips.Add(item);
             }
+
+            _isListLoaded = true;
+            _isListDirty = _captureVersion != captureVersionAtStart;
 
             EmptyPlaceholder.Visibility = _clips.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
